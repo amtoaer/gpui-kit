@@ -1,7 +1,6 @@
 //! GPUI Kit: one dependency for building desktop applications with GPUI.
 //!
-//! GPUI itself is published as a family of `gpui-pre-*` crates that move
-//! together. This crate depends on the matching set for you, so an
+//! This crate pins the official GPUI runtime and platform together, so an
 //! application lists `gpui-kit` alone. `use gpui_kit::*;` is GPUI, and each
 //! layer is reachable by name:
 //!
@@ -107,8 +106,8 @@ pub use ::gpui_fast::*;
 
 // Kit-only consumers must keep facade-aware macro paths on either backend.
 #[cfg(any(feature = "inspector", debug_assertions))]
-pub use gpui_macros::derive_inspector_reflection;
-pub use gpui_macros::{
+pub use facade_macros::derive_inspector_reflection;
+pub use facade_macros::{
     Action, AppContext, IntoElement, Render, VisualContext, bench, border_style_methods,
     box_shadow_style_methods, cursor_style_methods, margin_style_methods, overflow_style_methods,
     padding_style_methods, position_style_methods, property_test, register_action, style_helpers,

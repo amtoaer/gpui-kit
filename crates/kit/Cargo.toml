@@ -35,7 +35,7 @@ assets = ["dep:gpui-kit-assets"]
 test-support = ["gpui?/test-support", "gpui_platform?/test-support", "gpui-base/test-support", "gpui-component?/test-support", "gpui-fast?/test-support", "gpui-fast-platform?/test-support"]
 # Frame-event instrumentation remains opt-in for performance builds.
 profiler = ["gpui?/profiler", "gpui-fast?/profiler"]
-inspector = ["gpui?/inspector", "gpui-base/inspector", "gpui-component?/inspector", "gpui-fast?/inspector"]
+inspector = ["facade_macros/inspector", "gpui?/inspector", "gpui-base/inspector", "gpui-component?/inspector", "gpui-fast?/inspector"]
 decimal = ["component", "gpui-component/decimal"]
 # Speech input: microphone capture and the system speech recognizer.
 speech = ["component", "gpui-component/speech"]
@@ -84,7 +84,8 @@ tree-sitter-yaml = ["component", "gpui-component/tree-sitter-yaml"]
 tree-sitter-zig = ["component", "gpui-component/tree-sitter-zig"]
 
 [dependencies]
-gpui_macros.workspace = true
+# Official 0.3.0 macros emit `::gpui`; these proc macros also resolve a Kit-only consumer.
+facade_macros = { package = "gpui-pre-macros", version = "=0.3.16" }
 gpui = { workspace = true, optional = true }
 gpui-fast = { workspace = true, optional = true }
 gpui-base.workspace = true
