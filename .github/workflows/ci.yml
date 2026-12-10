@@ -39,7 +39,7 @@ jobs:
       - name: Verify published recipe fragments
         run: python3 script/check-ai docs
       - uses: oven-sh/setup-bun@v2
-      - name: gpui-pre is pinned exactly
+      - name: GPUI release families are pinned exactly
         run: bun script/check-gpui-pin.ts
       - uses: taiki-e/install-action@v2
         with:
@@ -136,6 +136,11 @@ jobs:
           cargo test --workspace --exclude gpui-shell
           --features gpui-component-story/test-support --locked
           $TEST_EXCLUDES
+      - name: Test the standalone Kit-only consumer
+        run: |
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cp Cargo.lock tests/fixtures/kit-only/Cargo.lock
+          cargo test --manifest-path tests/fixtures/kit-only/Cargo.toml
       - name: Doc tests
         if: ${{ matrix.run_on == 'macos-latest' }}
         run: >-
@@ -177,6 +182,11 @@ jobs:
         run: script/bootstrap
       - name: Test GPUI Fast facade and UI integration
         run: cargo test -p gpui-kit --features gpui-fast,test-support --locked
+      - name: Test the standalone Fast Kit-only consumer
+        run: |
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cp Cargo.lock tests/fixtures/kit-only/Cargo.lock
+          cargo test --manifest-path tests/fixtures/kit-only/Cargo.toml --no-default-features --features fast
       - name: Test Component with GPUI Fast
         run: cargo test -p gpui-component --features gpui-fast,test-support --lib --locked
       - name: Test WebView
