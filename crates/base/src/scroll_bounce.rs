@@ -1,4 +1,4 @@
-//! Boundary displacement only: the list keeps its clamped logical position.
+//! Vertical wheel scrolling and boundary displacement for a shared viewport.
 
 use crate::overscroll::Overscroll;
 use crate::{OngoingScrollExt as _, ScrollbarHandle};
@@ -12,6 +12,21 @@ use std::time::Instant;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 #[cfg(target_family = "wasm")]
 use web_time::Instant;
+
+struct SmoothScrolling(bool);
+
+impl Global for SmoothScrolling {}
+
+/// Animate discrete vertical wheel input in scroll viewports across the app.
+/// Off by default. Precise input and programmatic scrolling remain immediate.
+/// Reduced motion takes precedence over this setting.
+pub fn set_smooth_scrolling(enabled: bool, cx: &mut App) {
+    cx.set_global(SmoothScrolling(enabled));
+}
+
+fn smooth_scrolling(cx: &App) -> bool {
+    !cx.reduce_motion() && cx.try_global::<SmoothScrolling>().is_some_and(|s| s.0)
+}
 
 /// Motion tokens for [`ScrollBounce`]: how far a drag stretches the viewport
 /// past an edge, and how quickly a released edge returns.
@@ -191,7 +206,8 @@ impl ScrollBounce {
 
     /// Own vertical scrolling using the shared input overscroll engine.
     /// Precise pixel input can bounce; ordinary line-wheel input only scrolls
-    /// and cancels any existing displacement. Keep fixed chrome outside it.
+    /// and cancels any existing displacement. [`set_smooth_scrolling`] can ease
+    /// those line steps without enabling edge bounce. Keep fixed chrome outside it.
     ///
     /// On by default. Turned off, the child scrolls itself and only its
     /// unused deltas stretch the edge; that needs input that emits `Ended`
@@ -207,8 +223,8 @@ impl ScrollBounce {
         self
     }
 
-    /// Observe a logical scroll performed when a reverse drag leaves the stretched
-    /// region. Runs after the handle update, with no internal state borrowed.
+    /// Observe logical scrolling performed by this viewport, including each
+    /// smooth wheel step. Runs after the handle update, with no state borrowed.
     /// Ordinary child scrolling continues to use the child's own notifications.
     pub fn on_scroll(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_scroll = Some(Rc::new(handler));
@@ -218,6 +234,7 @@ impl ScrollBounce {
 
 #[derive(Default)]
 struct State {
+    glide: Option<WheelGlide>,
     physics: Physics,
     overscroll: Overscroll,
     sampled_at: Option<Instant>,
@@ -227,6 +244,37 @@ struct State {
     /// Sign of the stream being suppressed, when it is known to be momentum
     /// that cannot reverse. `None` suppresses both directions.
     suppressed_direction: Option<f32>,
+}
+
+struct WheelGlide {
+    shown: Pixels,
+    target: Pixels,
+    sampled_at: Instant,
+}
+
+impl WheelGlide {
+    fn nudge(&mut self, delta: Pixels, max: Pixels) {
+        let remaining = self.target - self.shown;
+        // Reversing the wheel should not first spend the queued forward motion.
+        if (delta > px(0.) && remaining < px(0.)) || (delta < px(0.) && remaining > px(0.)) {
+            self.target = self.shown;
+        }
+        self.target = (self.target + delta).clamp(-max, px(0.));
+    }
+
+    fn step(&mut self, now: Instant, max: Pixels) -> Pixels {
+        self.target = self.target.clamp(-max, px(0.));
+        let dt = now.duration_since(self.sampled_at).as_secs_f32();
+        self.sampled_at = now;
+        // Exponential approach with a 45 ms time constant, independent of refresh rate.
+        let remaining = self.target - self.shown;
+        let next = self.target - remaining * (-dt / 0.045).exp();
+        if (self.target - next).abs() < px(0.5) || (dt > 0. && next == self.shown) {
+            self.target
+        } else {
+            next
+        }
+    }
 }
 
 impl State {
@@ -342,7 +390,10 @@ impl Element for ScrollBounce {
         let offset = {
             let mut state = state.borrow_mut();
             if !self.enabled || cx.reduce_motion() {
-                *state = State::default();
+                *state = State {
+                    glide: state.glide.take(),
+                    ..State::default()
+                };
             }
             if self.scroll_wheel {
                 state.overscroll.set_motion(self.motion);
@@ -568,6 +619,41 @@ impl Element for ScrollBounce {
             let handle = self.handle.clone();
             let view = window.current_view();
             let on_scroll = self.on_scroll.clone();
+            if state.borrow().glide.is_some() {
+                let state = Rc::downgrade(&state);
+                let handle = handle.clone();
+                let on_scroll = on_scroll.clone();
+                window.on_next_frame(move |window, cx| {
+                    let Some(state) = state.upgrade() else { return };
+                    let mut state = state.borrow_mut();
+                    let Some(mut glide) = state.glide.take() else {
+                        return;
+                    };
+                    let before = handle.offset();
+                    // A scrollbar drag or a programmatic jump takes ownership immediately.
+                    if before.y != glide.shown {
+                        return;
+                    }
+                    let max = max_scroll_extent(handle.as_ref());
+                    let next = if smooth_scrolling(cx) {
+                        glide.step(cx.background_executor().now(), max)
+                    } else {
+                        glide.target.clamp(-max, px(0.))
+                    };
+                    handle.set_offset(point(before.x, next));
+                    if next != glide.target {
+                        glide.shown = handle.offset().y;
+                        state.glide = Some(glide);
+                    }
+                    drop(state);
+                    cx.notify(view);
+                    if before != handle.offset()
+                        && let Some(handler) = &on_scroll
+                    {
+                        handler(window, cx);
+                    }
+                });
+            }
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture
                     || !hitbox.should_handle_scroll(window)
@@ -580,6 +666,10 @@ impl Element for ScrollBounce {
                 state
                     .ongoing_scroll
                     .lock_axis(&mut delta, event.touch_phase);
+                let glide_wheel = !event.delta.precise() && smooth_scrolling(cx);
+                if !glide_wheel {
+                    state.glide = None;
+                }
                 let max = max_scroll_extent(handle.as_ref());
                 if max <= px(0.) {
                     state.overscroll.reset();
@@ -595,10 +685,24 @@ impl Element for ScrollBounce {
                 let changed = if !bounces || matches!(event.delta, ScrollDelta::Lines(_)) {
                     let displaced = state.overscroll.offset() != 0.;
                     state.overscroll.reset();
-                    let mut offset = before;
-                    offset.y = (before.y + delta.y).clamp(-max, px(0.));
-                    handle.set_offset(offset);
-                    displaced
+                    if glide_wheel {
+                        let mut glide = state
+                            .glide
+                            .take()
+                            .filter(|g| g.shown == before.y)
+                            .unwrap_or_else(|| WheelGlide {
+                                shown: before.y,
+                                target: before.y,
+                                sampled_at: cx.background_executor().now(),
+                            });
+                        glide.nudge(delta.y, max);
+                        state.glide = (glide.target != before.y).then_some(glide);
+                        displaced || state.glide.is_some()
+                    } else {
+                        handle
+                            .set_offset(point(before.x, (before.y + delta.y).clamp(-max, px(0.))));
+                        displaced
+                    }
                 } else {
                     state.overscroll.packet(
                         delta.y.as_f32(),
@@ -917,6 +1021,56 @@ mod tests {
         draw(cx);
         assert_eq!(handle.offset().y, -handle.max_offset().y);
         assert_eq!(handle.bounds().origin, origin);
+    }
+
+    #[gpui::test]
+    fn smooth_wheel_accumulates_and_yields_to_other_input(cx: &mut TestAppContext) {
+        cx.update(|cx| set_smooth_scrolling(true, cx));
+        let handle = ScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| WheelViewport(handle, px(2000.))
+        });
+        let wheel = |cx: &mut VisualTestContext, lines| {
+            cx.simulate_event(ScrollEvent {
+                position: point(px(100.), px(100.)),
+                delta: ScrollDelta::Lines(point(0., lines)),
+                ..Default::default()
+            });
+        };
+        let frame = |cx: &mut VisualTestContext, ms| {
+            draw(cx);
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+        };
+        draw(cx);
+        let line = cx.update(|window, _| window.line_height());
+        wheel(cx, -3.);
+        wheel(cx, -3.);
+        frame(cx, 16);
+        assert!(handle.offset().y < px(0.) && handle.offset().y > -line * 6.);
+        frame(cx, 1000);
+        assert_eq!(handle.offset().y, -line * 6.);
+
+        wheel(cx, -8.);
+        frame(cx, 16);
+        let turning = handle.offset().y;
+        wheel(cx, 1.);
+        frame(cx, 16);
+        assert!(handle.offset().y > turning);
+        scroll(cx, -12., TouchPhase::Moved);
+        let precise = handle.offset();
+        frame(cx, 1000);
+        assert_eq!(handle.offset(), precise);
+
+        wheel(cx, -4.);
+        frame(cx, 16);
+        handle.set_offset(point(px(0.), -line));
+        frame(cx, 1000);
+        assert_eq!(handle.offset().y, -line);
+        cx.update(|_, cx| cx.set_reduce_motion(true));
+        wheel(cx, -2.);
+        assert_eq!(handle.offset().y, -line * 3.);
     }
 
     #[gpui::test]

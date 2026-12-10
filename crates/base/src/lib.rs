@@ -182,7 +182,7 @@ pub use resizable::{
     resizable_panel, resize_handle, v_resizable,
 };
 pub use root::{Root, RootPlugin};
-pub use scroll_bounce::{ScrollBounce, ScrollBounceMotion};
+pub use scroll_bounce::{ScrollBounce, ScrollBounceMotion, set_smooth_scrolling};
 pub use scrollable_mask::{
     HorizontalScrollClaim, RoundedFrameCover, ScrollableMask, last_horizontal_scroll_claim,
 };
