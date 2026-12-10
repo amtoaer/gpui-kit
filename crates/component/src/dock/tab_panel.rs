@@ -708,7 +708,7 @@ impl TabGroupSkin {
                 // Empty space so a panel can be moved past the last tab.
                 div()
                     .id("tab-bar-empty-space")
-                    .h_full()
+                    .self_stretch()
                     .flex_grow_1()
                     .min_w_16()
                     .when(droppable, |this| {
